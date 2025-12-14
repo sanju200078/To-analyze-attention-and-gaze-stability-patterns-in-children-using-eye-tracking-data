@@ -1,0 +1,291 @@
+To analyze attention and gaze stability patterns in children using eye-tracking data#  Date-14-12-25
+
+import pandas as pd
+import numpy as np
+import glob
+import os
+
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from scipy.stats import entropy
+
+import pandas as pd
+import glob
+import os
+
+path = '/content/drive/MyDrive/WORKSHOP/Eye Tracking Autism/Eye-tracking Output'   # folder path ONLY
+
+all_files = glob.glob(os.path.join(path, '*.csv'))
+
+print(all_files)   # verify files
+
+df_list = []
+for file in all_files:
+    temp = pd.read_csv(file)
+    temp['source_file'] = os.path.basename(file)
+    df_list.append(temp)
+
+df = pd.concat(df_list, ignore_index=True)
+print(df.shape)
+
+------------------------
+# Remove rows with missing gaze values
+df = df.dropna(subset=[
+    "Point of Regard Right X [px]",
+    "Point of Regard Right Y [px]",
+    "Point of Regard Left X [px]",
+    "Point of Regard Left Y [px]"
+])
+
+# Reset index
+df.reset_index(drop=True, inplace=True)
+----------
+import numpy as np
+import pandas as pd
+
+gaze_cols = [
+    "Point of Regard Right X [px]",
+    "Point of Regard Left X [px]",
+    "Point of Regard Right Y [px]",
+    "Point of Regard Left Y [px]"
+]
+
+for col in gaze_cols:
+    # Convert everything to string first
+    df[col] = df[col].astype(str)
+
+    # Replace '--' with empty string (NOT np.nan)
+    df[col] = df[col].str.replace("--", "", regex=False)
+
+    # Fix duplicated values like 595.6325595.6325
+    df[col] = df[col].str.replace(r"(\d+\.\d+)\1", r"\1", regex=True)
+
+    # Remove any non-numeric characters except dot
+    df[col] = df[col].str.replace(r"[^\d\.]", "", regex=True)
+
+    # Convert to numeric
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+------------------------
+df = df.dropna(subset=gaze_cols)
+df.reset_index(drop=True, inplace=True)
+----------------------
+df["Gaze_X"] = df[
+    ["Point of Regard Right X [px]", "Point of Regard Left X [px]"]
+].mean(axis=1)
+
+df["Gaze_Y"] = df[
+    ["Point of Regard Right Y [px]", "Point of Regard Left Y [px]"]
+].mean(axis=1)
+------------------------
+df[["Gaze_X", "Gaze_Y"]].head()
+df[gaze_cols].dtypes
+-----------------------
+import numpy as np
+
+# Movement between consecutive samples
+df["dx"] = df["Gaze_X"].diff()
+df["dy"] = df["Gaze_Y"].diff()
+
+# Velocity (pixel movement)
+df["velocity"] = np.sqrt(df["dx"]**2 + df["dy"]**2)
+
+# Fixation threshold (tune if needed)
+FIX_THRESHOLD = 30   # pixels
+df["is_fixation"] = df["velocity"] < FIX_THRESHOLD
+---------------------
+attention_summary = (
+    df.groupby("Participant")["is_fixation"]
+    .mean()
+    .reset_index()
+    .rename(columns={"is_fixation": "fixation_ratio"})
+)
+
+attention_summary.head()
+--------------------
+gaze_variance = (
+    df.groupby("Participant")[["Gaze_X", "Gaze_Y"]]
+    .var()
+    .reset_index()
+    .rename(columns={
+        "Gaze_X": "gaze_x_variance",
+        "Gaze_Y": "gaze_y_variance"
+    })
+)
+
+gaze_variance.head()
+------------------
+from scipy.stats import entropy
+
+def gaze_entropy(series):
+    hist, _ = np.histogram(series, bins=30, density=True)
+    hist = hist[hist > 0]
+    return entropy(hist)
+
+entropy_summary = (
+    df.groupby("Participant")
+    .agg({
+        "Gaze_X": gaze_entropy,
+        "Gaze_Y": gaze_entropy
+    })
+    .reset_index()
+    .rename(columns={
+        "Gaze_X": "gaze_x_entropy",
+        "Gaze_Y": "gaze_y_entropy"
+    })
+)
+
+entropy_summary.head()
+-------------------------------
+pupil_cols = [
+    "Pupil Diameter Right [mm]",
+    "Pupil Diameter Left [mm]"
+]
+
+for col in pupil_cols:
+    df[col] = df[col].astype(str)
+
+    # Remove placeholders
+    df[col] = df[col].str.replace("--", "", regex=False)
+
+    # Fix duplicated numbers like 4.37854.5431
+    df[col] = df[col].str.replace(r"(\d+\.\d+)\1", r"\1", regex=True)
+
+    # Remove non-numeric junk
+    df[col] = df[col].str.replace(r"[^\d\.]", "", regex=True)
+
+    # Convert to numeric
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+-----------------------------------
+df["Mean_Pupil"] = df[
+    ["Pupil Diameter Right [mm]", "Pupil Diameter Left [mm]"]
+].mean(axis=1)
+------------------
+pupil_summary = (
+    df.groupby("Participant")["Mean_Pupil"]
+    .agg(["mean", "std"])
+    .reset_index()
+    .rename(columns={
+        "mean": "pupil_mean",
+        "std": "pupil_variability"
+    })
+)
+
+pupil_summary.head()
+--------------------------------
+df[pupil_cols].dtypes
+------------------
+df["Mean_Pupil"] = df[
+    ["Pupil Diameter Right [mm]", "Pupil Diameter Left [mm]"]
+].mean(axis=1)
+
+-----------------------------
+upil_summary = (
+    df.groupby("Participant")["Mean_Pupil"]
+    .agg(
+        pupil_mean="mean",
+        pupil_variability="std"
+    )
+    .reset_index()
+)
+
+pupil_summary.head()
+----------------------------------
+final_df = (
+    attention_summary
+    .merge(gaze_variance, on="Participant")
+    .merge(entropy_summary, on="Participant")
+    .merge(pupil_summary, on="Participant")
+)
+
+final_df.head()
+-------------------------------------
+from scipy.stats import spearmanr
+
+corr, p = spearmanr(
+    final_df["pupil_variability"],
+    final_df["fixation_ratio"]
+)
+
+print(f"Correlation = {corr:.3f}, p-value = {p:.4f}")
+--------------------------
+Correlation = 0.366, p-value = 0.0003
+------------------------------------------
+import seaborn as sns
+import matplotlib.pyplot as plt
+
+sns.scatterplot(
+    data=final_df,
+    x="pupil_variability",
+    y="fixation_ratio"
+)
+plt.title("Pupil Variability vs Attention Stability")
+plt.show()
+--------------------------------------
+import seaborn as sns
+import matplotlib.pyplot as plt
+
+sns.regplot(
+    data=final_df,
+    x="pupil_variability",
+    y="fixation_ratio",
+    scatter_kws={"alpha":0.7},
+    line_kws={"color":"red"}
+)
+
+plt.title("Relationship between Pupil Variability and Attention Stability")
+plt.xlabel("Pupil Variability (Std Dev)")
+plt.ylabel("Fixation Ratio (Attention Stability)")
+plt.show()
+------------------------------------
+corr_matrix = final_df[
+    ["fixation_ratio",
+     "gaze_x_entropy",
+     "gaze_y_entropy",
+     "pupil_variability"]
+].corr(method="spearman")
+
+sns.heatmap(
+    corr_matrix,
+    annot=True,
+    cmap="coolwarm",
+    fmt=".2f"
+)
+
+plt.title("Spearman Correlation Matrix of Eye-Tracking Features")
+plt.show()
+-------------------------------------------
+import statsmodels.api as sm
+
+X = final_df[["pupil_variability"]]
+X = sm.add_constant(X)
+
+y = final_df["fixation_ratio"]
+
+model = sm.OLS(y, X).fit()
+print(model.summary())
+---------------------------------
+Unsupervised Clustering (Optional but Powerful)
+------------------------------------
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import KMeans
+
+X = final_df[
+    ["fixation_ratio", "pupil_variability", "gaze_x_entropy"]
+]
+
+X_scaled = StandardScaler().fit_transform(X)
+
+kmeans = KMeans(n_clusters=2, random_state=42)
+final_df["cluster"] = kmeans.fit_predict(X_scaled)
+
+sns.scatterplot(
+    data=final_df,
+    x="pupil_variability",
+    y="fixation_ratio",
+    hue="cluster",
+    palette="Set2"
+)
+
+plt.title("Unsupervised Clusters of Eye-Attention Patterns")
+plt.show()
